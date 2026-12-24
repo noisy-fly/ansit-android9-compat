@@ -92,9 +92,45 @@ final class LlmCall {
         return answerImage(config, png, search.enabled ? new DeepSeekSearch(this, search.key) : null, history);
     }
 
-    String answer(ApiConfig config, SearchConfig search, String base64Png, List<JSONObject> history, AnswerPromptConfig prompt) throws Exception {
+    static final int MAX_CAPTURE_LONG_EDGE = 1600;
+    private static final int JPEG_QUALITY = 85;
+
+    String answer(ApiConfig config, SearchConfig search, String base64Image, List<JSONObject> history, AnswerPromptConfig prompt) throws Exception {
+        return answer(config, search, base64Image, "image/png", history, prompt);
+    }
+
+    String answer(ApiConfig config, SearchConfig search, String base64Image, String mimeType, List<JSONObject> history, AnswerPromptConfig prompt) throws Exception {
         check();
-        return answerImage(config, base64Png, search.enabled ? new DeepSeekSearch(this, search.key) : null, history, prompt);
+        return answerImage(config, base64Image, mimeType, search.enabled ? new DeepSeekSearch(this, search.key) : null, history, prompt);
+    }
+
+    static int[] computeScaledSize(int width, int height, int maxLongEdge) {
+        if (width <= 0 || height <= 0 || maxLongEdge <= 0) return new int[]{width, height};
+        int longEdge = Math.max(width, height);
+        if (longEdge <= maxLongEdge) return new int[]{width, height};
+        double scale = (double) maxLongEdge / (double) longEdge;
+        int scaledW = Math.max(1, (int) Math.round(width * scale));
+        int scaledH = Math.max(1, (int) Math.round(height * scale));
+        return new int[]{scaledW, scaledH};
+    }
+
+    static String encodeJpeg(Bitmap bitmap) throws Failure {
+        int[] size = computeScaledSize(bitmap.getWidth(), bitmap.getHeight(), MAX_CAPTURE_LONG_EDGE);
+        Bitmap target = bitmap;
+        boolean created = false;
+        if (size[0] != bitmap.getWidth() || size[1] != bitmap.getHeight()) {
+            target = Bitmap.createScaledBitmap(bitmap, size[0], size[1], true);
+            created = target != bitmap;
+        }
+        try {
+            ByteArrayOutputStream jpeg = new ByteArrayOutputStream();
+            if (!target.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, jpeg)) {
+                throw new Failure("图像编码失败");
+            }
+            return Base64.encodeToString(jpeg.toByteArray(), Base64.NO_WRAP);
+        } finally {
+            if (created) target.recycle();
+        }
     }
 
     static String encodePng(Bitmap bitmap) throws Failure {
@@ -114,10 +150,10 @@ final class LlmCall {
     }
 
     String answerImage(ApiConfig config, String base64Png, DeepSeekSearch search, List<JSONObject> history) throws Exception {
-        return answerImage(config, base64Png, search, history, AnswerPromptConfig.DEFAULT);
+        return answerImage(config, base64Png, "image/png", search, history, AnswerPromptConfig.DEFAULT);
     }
 
-    private String answerImage(ApiConfig config, String base64Png, DeepSeekSearch search, List<JSONObject> history, AnswerPromptConfig prompt) throws Exception {
+    private String answerImage(ApiConfig config, String base64Image, String mimeType, DeepSeekSearch search, List<JSONObject> history, AnswerPromptConfig prompt) throws Exception {
         check();
         deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
         boolean continued = history != null && !history.isEmpty();
@@ -133,7 +169,7 @@ final class LlmCall {
         if (!prompt.text().isEmpty()) {
             question = question + "\n\n用户保存的答题偏好\n" + prompt.text();
         }
-        messages.put(imageMessage(base64Png, question));
+        messages.put(imageMessage(base64Image, mimeType, question));
 
         int searches = 0;
         boolean searchFailed = false;
@@ -278,12 +314,17 @@ final class LlmCall {
     }
 
     static JSONObject imageMessage(String png, String prompt) throws JSONException {
+        return imageMessage(png, "image/png", prompt);
+    }
+
+    static JSONObject imageMessage(String encodedImage, String mimeType, String prompt) throws JSONException {
+        String safeMime = (mimeType == null || mimeType.isEmpty()) ? "image/png" : mimeType;
         return new JSONObject()
                 .put("role", "user")
                 .put("content", new JSONArray()
                         .put(new JSONObject().put("type", "text").put("text", prompt))
                         .put(new JSONObject().put("type", "image_url").put("image_url", new JSONObject()
-                                .put("url", "data:image/png;base64," + png)
+                                .put("url", "data:" + safeMime + ";base64," + encodedImage)
                                 .put("detail", "high"))));
     }
 
@@ -364,7 +405,8 @@ final class LlmCall {
             check();
             int status = current.getResponseCode();
             if (status < 200 || status >= 300) {
-                if (!search && contextLimit(status, errorBody(current))) {
+                String errBody = errorBody(current);
+                if (!search && contextLimit(status, errBody)) {
                     throw new ContextFull();
                 }
                 String reason = switch (status) {
@@ -373,6 +415,10 @@ final class LlmCall {
                     case 429 -> "限流或额度不足（HTTP 429）";
                     default -> "请求失败（HTTP " + status + "），请检查地址、模型及其图片/工具能力";
                 };
+                String detail = extractErrorDetail(errBody, key);
+                if (!detail.isEmpty()) {
+                    reason = reason + "：" + detail;
+                }
                 throw new Failure(target + reason);
             }
             byte[] response;
@@ -401,6 +447,33 @@ final class LlmCall {
             connection = null;
             current.disconnect();
         }
+    }
+
+    static String extractErrorDetail(String body, String secretKey) {
+        if (body == null || body.isEmpty()) return "";
+        String extracted = "";
+        try {
+            JSONObject obj = new JSONObject(body);
+            Object err = obj.opt("error");
+            if (err instanceof JSONObject errObj) {
+                extracted = errObj.optString("message", "");
+            } else if (err instanceof String errStr) {
+                extracted = errStr;
+            }
+            if (extracted.isEmpty()) {
+                extracted = obj.optString("message", "");
+            }
+        } catch (Exception ignored) {
+            extracted = body.trim();
+        }
+        extracted = extracted.replaceAll("\\s+", " ").trim();
+        if (secretKey != null && !secretKey.isEmpty()) {
+            extracted = extracted.replace(secretKey, "[已隐藏]");
+        }
+        if (extracted.length() > 120) {
+            extracted = extracted.substring(0, 120) + "…";
+        }
+        return extracted;
     }
 
     private static String errorBody(HttpURLConnection connection) {

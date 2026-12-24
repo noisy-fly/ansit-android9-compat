@@ -5,13 +5,14 @@ plugins {
 android {
     namespace 'ltd.tgwgroup.ansit'
     compileSdk 35
+    buildToolsVersion "35.0.0"
 
     defaultConfig {
         applicationId "ltd.tgwgroup.ansit.legacy.verify"
         minSdk 25
         targetSdk 28
-        versionCode 2
-        versionName "1.2-compat"
+        versionCode 3
+        versionName "1.3-compat"
     }
 
     buildTypes {

@@ -25,6 +25,7 @@ import android.view.WindowManager;
 import java.io.File;
 import java.nio.ByteBuffer;
 import java.util.Collections;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -32,9 +33,18 @@ public final class LegacyService extends Service {
     static final String START = "ltd.tgwgroup.ansit.legacy.START";
     static final String CAPTURE = "ltd.tgwgroup.ansit.legacy.CAPTURE";
     static final String STOP = "ltd.tgwgroup.ansit.legacy.STOP";
+    static final String PREFS = "compat";
+    static final String PREF_BATTERY_HOLD = "battery_hold";
+    static final String PREF_LAST_RESULT = "last_result";
     private static final String CHANNEL = "capture";
     private static final int NOTIFICATION_ID = 1001;
+    private static final long NOTIFICATION_CAPTURE_DELAY_MS = 1000L;
+    private static final long TOUCH_CAPTURE_DELAY_MS = 0L;
+    private static final long CAPTURE_TIMEOUT_MS = 8000L;
+
     static volatile String lastResult = "尚无结果";
+    static volatile boolean running = false;
+    static volatile String touchStatus = "未启动";
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -42,8 +52,19 @@ public final class LegacyService extends Service {
     private MediaProjection projection;
     private VirtualDisplay display;
     private ImageReader reader;
+    private Runnable captureTimeout;
     private LegacyTouchMonitor touchMonitor;
     private volatile LlmCall activeCall;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        ensureChannel();
+        String saved = getSharedPreferences(PREFS, 0).getString(PREF_LAST_RESULT, null);
+        if (saved != null && !saved.isEmpty()) {
+            lastResult = saved;
+        }
+    }
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -59,67 +80,112 @@ public final class LegacyService extends Service {
         }
         if (START.equals(action)) {
             startForeground(NOTIFICATION_ID, notification("准备屏幕捕获"));
-            if (projection != null) {
-                notifyStatus("已启动：切换到目标页面后从通知栏截图");
-                return START_NOT_STICKY;
-            }
             Intent consent = intent.getParcelableExtra("resultData");
             int code = intent.getIntExtra("resultCode", 0);
-            if (consent == null || code != -1) {
+            if (consent != null && code == -1) {
+                try {
+                    MediaProjectionManager manager = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+                    MediaProjection next = manager.getMediaProjection(code, consent);
+                    if (next == null) {
+                        if (projection == null) stopSelf();
+                        return START_NOT_STICKY;
+                    }
+                    replaceProjection(next);
+                } catch (RuntimeException error) {
+                    updateLastResult("屏幕捕获启动失败");
+                    if (projection == null) stopSelf();
+                    return START_NOT_STICKY;
+                }
+            } else if (projection == null) {
                 stopSelf();
                 return START_NOT_STICKY;
             }
-            try {
-                MediaProjectionManager manager = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
-                projection = manager.getMediaProjection(code, consent);
-                if (projection == null) {
-                    stopSelf();
-                    return START_NOT_STICKY;
-                }
-                projection.registerCallback(new MediaProjection.Callback() {
-                    @Override
-                    public void onStop() {
-                        stopSelf();
-                    }
-                }, main);
-                notifyStatus("点击通知截图；如通知栏仍展开请收起");
-                if (getSharedPreferences("compat", 0).getBoolean("battery_hold", true)) {
-                    startTouchMonitor();
-                }
-            } catch (RuntimeException error) {
-                lastResult = "屏幕捕获启动失败";
-                stopSelf();
-            }
+            running = true;
+            syncTouchMonitor();
             return START_NOT_STICKY;
         }
         if (CAPTURE.equals(action) && projection != null) {
-            requestCapture();
+            requestCapture(NOTIFICATION_CAPTURE_DELAY_MS);
         } else if (projection == null) {
             stopSelf();
         }
         return START_NOT_STICKY;
     }
 
-    private void requestCapture() {
+    private void replaceProjection(MediaProjection next) {
+        releaseCapture();
+        MediaProjection old = projection;
+        projection = next;
+        next.registerCallback(new MediaProjection.Callback() {
+            @Override
+            public void onStop() {
+                if (projection == next) {
+                    stopSelf();
+                }
+            }
+        }, main);
+        if (old != null) {
+            try {
+                old.stop();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void syncTouchMonitor() {
+        boolean enabled = getSharedPreferences(PREFS, 0).getBoolean(PREF_BATTERY_HOLD, true);
+        if (enabled) {
+            if (touchMonitor == null) {
+                touchStatus = "正在初始化长按监听…";
+                notifyStatus("点击通知截图；正在初始化长按监听…");
+                startTouchMonitor();
+            } else {
+                notifyStatus("服务运行中（" + touchStatus + "）");
+            }
+        } else {
+            stopTouchMonitor();
+            touchStatus = "已关闭（仅通知栏触发）";
+            notifyStatus("点击通知截图；如通知栏仍展开请收起");
+        }
+    }
+
+    private void stopTouchMonitor() {
+        if (touchMonitor != null) {
+            touchMonitor.stop();
+            touchMonitor = null;
+        }
+    }
+
+    private void requestCapture(long delayMs) {
         int id = gate.begin();
         if (id == 0) return;
         notifyStatus("正在准备截图…");
-        main.postDelayed(() -> capture(id), 2000L);
+        if (delayMs <= 0L) {
+            capture(id);
+        } else {
+            main.postDelayed(() -> capture(id), delayMs);
+        }
     }
 
     private void startTouchMonitor() {
-        touchMonitor = new LegacyTouchMonitor(this, new LegacyTouchMonitor.Listener() {
+        LegacyTouchMonitor monitor = new LegacyTouchMonitor(this, new LegacyTouchMonitor.Listener() {
             @Override
             public void ready() {
                 main.post(() -> {
-                    if (projection != null) notifyStatus("长按电池图标 3 秒并松开，或点击通知截图");
+                    if (projection != null && touchMonitor != null) {
+                        touchStatus = "Root 长按已就绪";
+                        notifyStatus("长按电池图标 3 秒并松开，或点击通知截图");
+                    }
                 });
             }
 
             @Override
             public void unavailable() {
                 main.post(() -> {
-                    if (projection != null) notifyStatus("长按不可用，请检查 Root；可点击通知截图");
+                    if (projection != null && touchMonitor != null) {
+                        touchStatus = "长按不可用（请检查 Root）";
+                        notifyStatus("长按不可用，请检查 Root；可点击通知截图");
+                    }
                 });
             }
 
@@ -133,17 +199,19 @@ public final class LegacyService extends Service {
                             && power.isInteractive()
                             && !keyguard.isKeyguardLocked()
                             && window.getDefaultDisplay().getRotation() == 0) {
-                        requestCapture();
+                        requestCapture(TOUCH_CAPTURE_DELAY_MS);
                     }
                 });
             }
         });
-        touchMonitor.start();
+        touchMonitor = monitor;
+        monitor.start();
     }
 
     private void capture(int id) {
         if (!gate.current(id) || projection == null) return;
         try {
+            releaseCapture();
             DisplayMetrics metrics = new DisplayMetrics();
             ((WindowManager) getSystemService(WINDOW_SERVICE)).getDefaultDisplay().getRealMetrics(metrics);
             int width = metrics.widthPixels;
@@ -191,11 +259,12 @@ public final class LegacyService extends Service {
                     null,
                     main);
             if (display == null) throw new IllegalStateException("No virtual display");
-            main.postDelayed(() -> {
+            captureTimeout = () -> {
                 if (gate.current(id) && reader != null) {
                     fail(id, "截图超时，请重试");
                 }
-            }, 8000L);
+            };
+            main.postDelayed(captureTimeout, CAPTURE_TIMEOUT_MS);
         } catch (Exception | OutOfMemoryError error) {
             fail(id, "屏幕捕获失败，请重新授权后重试");
         }
@@ -207,24 +276,28 @@ public final class LegacyService extends Service {
         String response;
         try {
             ApiConfig config = ApiConfig.read(new File(getFilesDir(), ApiConfig.FILE_NAME));
+            String encoded = LlmCall.encodeJpeg(bitmap);
             response = LegacyAnswer.display(call.answer(
                     config,
                     SearchConfig.disabled(),
-                    LlmCall.encodePng(bitmap),
+                    encoded,
+                    "image/jpeg",
                     Collections.emptyList(),
                     LegacyAnswer.PROMPT));
+        } catch (CancellationException cancelled) {
+            return;
         } catch (Exception error) {
             response = (error instanceof LlmCall.Failure || error instanceof ApiConfig.Invalid)
                     ? error.getMessage()
                     : "解答失败，请检查接口和网络";
         } finally {
             bitmap.recycle();
-            activeCall = null;
+            if (activeCall == call) activeCall = null;
         }
         String result = response;
         main.post(() -> {
             if (!gate.current(id)) return;
-            lastResult = result;
+            updateLastResult(result);
             gate.finish(id);
             notifyStatus(result);
         });
@@ -233,12 +306,21 @@ public final class LegacyService extends Service {
     private void fail(int id, String message) {
         releaseCapture();
         if (!gate.current(id)) return;
-        lastResult = message;
+        updateLastResult(message);
         gate.finish(id);
         notifyStatus(message);
     }
 
+    private void updateLastResult(String value) {
+        lastResult = value;
+        getSharedPreferences(PREFS, 0).edit().putString(PREF_LAST_RESULT, value).apply();
+    }
+
     private void releaseCapture() {
+        if (captureTimeout != null) {
+            main.removeCallbacks(captureTimeout);
+            captureTimeout = null;
+        }
         if (display != null) {
             display.release();
             display = null;
@@ -250,17 +332,22 @@ public final class LegacyService extends Service {
         }
     }
 
+    private void ensureChannel() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            NotificationChannel channel = new NotificationChannel(CHANNEL, "屏幕捕获", NotificationManager.IMPORTANCE_DEFAULT);
+            channel.setSound(null, null);
+            channel.enableVibration(false);
+            manager.createNotificationChannel(channel);
+        }
+    }
+
     private PendingIntent serviceAction(String action, int code) {
         Intent intent = new Intent(this, LegacyService.class).setAction(action);
         return PendingIntent.getService(this, code, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
     private Notification notification(String status) {
-        NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        if (Build.VERSION.SDK_INT >= 26) {
-            NotificationChannel channel = new NotificationChannel(CHANNEL, "屏幕捕获", NotificationManager.IMPORTANCE_LOW);
-            manager.createNotificationChannel(channel);
-        }
         PendingIntent content = serviceAction(CAPTURE, 3);
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(this, CHANNEL)
@@ -273,7 +360,8 @@ public final class LegacyService extends Service {
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setContentIntent(content)
                 .setOngoing(true)
-                .setPriority(Notification.PRIORITY_LOW)
+                .setOnlyAlertOnce(true)
+                .setPriority(Notification.PRIORITY_DEFAULT)
                 .addAction(android.R.drawable.ic_menu_camera, "截图解答", serviceAction(CAPTURE, 1))
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "停止", serviceAction(STOP, 2))
                 .build();
@@ -286,12 +374,11 @@ public final class LegacyService extends Service {
 
     @Override
     public void onDestroy() {
+        running = false;
+        touchStatus = "未启动";
         gate.stop();
         main.removeCallbacksAndMessages(null);
-        if (touchMonitor != null) {
-            touchMonitor.stop();
-            touchMonitor = null;
-        }
+        stopTouchMonitor();
         LlmCall call = activeCall;
         if (call != null) call.cancel();
         releaseCapture();

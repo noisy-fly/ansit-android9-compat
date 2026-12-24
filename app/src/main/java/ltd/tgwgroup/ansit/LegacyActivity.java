@@ -21,6 +21,7 @@ public final class LegacyActivity extends Activity {
     private EditText address;
     private EditText key;
     private EditText model;
+    private TextView status;
     private TextView result;
 
     @Override
@@ -36,6 +37,10 @@ public final class LegacyActivity extends Activity {
         title.setText("AnsIt 兼容版");
         title.setTextSize(24f);
         page.addView(title);
+
+        status = new TextView(this);
+        status.setTextSize(14f);
+        page.addView(status);
 
         TextView info = new TextView(this);
         info.setText("保存接口后授权屏幕捕获。长按右上角电池图标约 3 秒并松开，可开始解答；也可以点击通知。答案显示在通知中。截图会发送到您填写的模型接口，受保护内容可能显示为空白。");
@@ -66,8 +71,8 @@ public final class LegacyActivity extends Activity {
             startActivityForResult(manager.createScreenCaptureIntent(), CAPTURE_REQUEST);
         });
         button(page, "停止", v -> {
-            Intent stop = new Intent(this, LegacyService.class).setAction(LegacyService.STOP);
-            startService(stop);
+            stopService(new Intent(this, LegacyService.class));
+            showResult();
         });
         button(page, "打开测试页面", v -> startActivity(new Intent(this, LegacyDemoActivity.class)));
         button(page, "刷新结果", v -> showResult());
@@ -141,8 +146,16 @@ public final class LegacyActivity extends Activity {
     }
 
     private void showResult() {
+        if (status != null) {
+            String stateText = LegacyService.running
+                    ? "状态：运行中（" + LegacyService.touchStatus + "）"
+                    : "状态：未运行";
+            status.setText(stateText);
+        }
         if (result != null) {
-            result.setText("最近结果：\n" + LegacyService.lastResult);
+            String saved = getSharedPreferences(LegacyService.PREFS, 0)
+                    .getString(LegacyService.PREF_LAST_RESULT, LegacyService.lastResult);
+            result.setText("最近结果：\n" + (saved == null ? LegacyService.lastResult : saved));
         }
     }
 }
