@@ -20,10 +20,6 @@
             </intent-filter>
         </activity>
 
-        <activity
-            android:name="ltd.tgwgroup.ansit.LegacyDemoActivity"
-            android:exported="false" />
-
         <service
             android:name="ltd.tgwgroup.ansit.LegacyService"
             android:exported="false" />

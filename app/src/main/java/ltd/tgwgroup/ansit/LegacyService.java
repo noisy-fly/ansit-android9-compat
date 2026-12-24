@@ -276,18 +276,22 @@ public final class LegacyService extends Service {
         String response;
         try {
             ApiConfig config = ApiConfig.read(new File(getFilesDir(), ApiConfig.FILE_NAME));
+            SearchConfig search = readSearchConfig();
+            AnswerPromptConfig prompt = readPromptConfig();
             String encoded = LlmCall.encodeJpeg(bitmap);
             response = LegacyAnswer.display(call.answer(
                     config,
-                    SearchConfig.disabled(),
+                    search,
                     encoded,
                     "image/jpeg",
                     Collections.emptyList(),
-                    LegacyAnswer.PROMPT));
+                    prompt));
         } catch (CancellationException cancelled) {
             return;
         } catch (Exception error) {
-            response = (error instanceof LlmCall.Failure || error instanceof ApiConfig.Invalid)
+            response = (error instanceof LlmCall.Failure
+                    || error instanceof ApiConfig.Invalid
+                    || error instanceof SearchConfig.Invalid)
                     ? error.getMessage()
                     : "解答失败，请检查接口和网络";
         } finally {
@@ -301,6 +305,23 @@ public final class LegacyService extends Service {
             gate.finish(id);
             notifyStatus(result);
         });
+    }
+
+    private SearchConfig readSearchConfig() {
+        try {
+            return SearchConfig.read(new File(getFilesDir(), SearchConfig.FILE_NAME));
+        } catch (Exception ignored) {
+            return SearchConfig.disabled();
+        }
+    }
+
+    private AnswerPromptConfig readPromptConfig() {
+        try {
+            return LegacyAnswer.resolvePrompt(
+                    AnswerPromptConfig.read(new File(getFilesDir(), AnswerPromptConfig.FILE_NAME)));
+        } catch (Exception ignored) {
+            return LegacyAnswer.PROMPT;
+        }
     }
 
     private void fail(int id, String message) {

@@ -101,4 +101,61 @@ public class AnsitCompatTest {
         assertFalse(gate.current(id2));
         assertEquals(0, gate.begin());
     }
+
+    @Test
+    public void resolvePromptFallsBackToDefaultWhenEmpty() {
+        assertEquals(LegacyAnswer.PROMPT, LegacyAnswer.resolvePrompt(null));
+        assertEquals(LegacyAnswer.PROMPT, LegacyAnswer.resolvePrompt(AnswerPromptConfig.DEFAULT));
+        AnswerPromptConfig custom = new AnswerPromptConfig("  用英文简短作答  ");
+        assertEquals("用英文简短作答", LegacyAnswer.resolvePrompt(custom).text());
+    }
+
+    @Test
+    public void answerPromptRejectsTooLongText() {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 1001; i++) sb.append('a');
+        try {
+            new AnswerPromptConfig(sb.toString());
+            fail("Expected IllegalArgumentException for >1000 chars");
+        } catch (IllegalArgumentException expected) {
+            // ok
+        }
+    }
+
+    @Test
+    public void searchConfigValidatesEnabledStateAndKey() throws Exception {
+        SearchConfig disabled = SearchConfig.disabled();
+        assertFalse(disabled.enabled);
+        assertEquals("", disabled.key);
+
+        SearchConfig enabled = new SearchConfig(true, "  sk-search-123  ");
+        assertTrue(enabled.enabled);
+        assertEquals("sk-search-123", enabled.key);
+
+        try {
+            new SearchConfig(true, "   ");
+            fail("Expected SearchConfig.Invalid when enabled with blank key");
+        } catch (SearchConfig.Invalid expected) {
+            // ok
+        }
+    }
+
+    @Test
+    public void apiConfigNormalizesEndpointsAndRejectsInvalid() throws Exception {
+        ApiConfig root = new ApiConfig("https://api.deepseek.com/", "sk-test", "deepseek-chat");
+        assertEquals("https://api.deepseek.com/v1/chat/completions", root.endpoint);
+
+        ApiConfig v1 = new ApiConfig("https://example.com/v1", "sk-test", "gpt-4o");
+        assertEquals("https://example.com/v1/chat/completions", v1.endpoint);
+
+        ApiConfig full = new ApiConfig("https://example.com/custom/chat/completions", "sk-test", "m");
+        assertEquals("https://example.com/custom/chat/completions", full.endpoint);
+
+        try {
+            new ApiConfig("https://example.com/v1?foo=bar", "sk-test", "m");
+            fail("Expected ApiConfig.Invalid for query params");
+        } catch (ApiConfig.Invalid expected) {
+            // ok
+        }
+    }
 }
