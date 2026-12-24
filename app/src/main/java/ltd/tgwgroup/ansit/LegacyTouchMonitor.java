@@ -2,6 +2,7 @@ package ltd.tgwgroup.ansit;
 
 import android.content.Context;
 import android.content.res.Resources;
+import android.os.Build;
 import android.util.DisplayMetrics;
 import android.view.WindowManager;
 import java.io.BufferedReader;
@@ -77,7 +78,7 @@ final class LegacyTouchMonitor {
             throw new IllegalArgumentException("Invalid input device path");
         }
         return "BB=''; "
-                + "for p in /data/adb/magisk/busybox /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox; do "
+                + "for p in /data/adb/magisk/busybox /sbin/.magisk/busybox/busybox /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox /su/xbin/busybox /system/xbin/busybox /system/bin/busybox; do "
                 + "  if [ -x \"$p\" ]; then BB=\"$p\"; break; fi; "
                 + "done; "
                 + "if [ -z \"$BB\" ]; then BB=\"$(command -v busybox 2>/dev/null)\"; fi; "
@@ -88,7 +89,7 @@ final class LegacyTouchMonitor {
                 + "fi; "
                 + "child=$!; echo ANSIT_READY; read stop; "
                 + "kill -TERM -$child $child 2>/dev/null; "
-                + "sleep 0.1 2>/dev/null; "
+                + "if [ -n \"$BB\" ]; then \"$BB\" sleep 0.1 2>/dev/null; fi; "
                 + "kill -KILL -$child $child 2>/dev/null; "
                 + "wait $child 2>/dev/null";
     }
@@ -113,9 +114,11 @@ final class LegacyTouchMonitor {
             target.destroy();
         } catch (Exception ignored) {
         }
-        try {
-            target.destroyForcibly();
-        } catch (Exception ignored) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                target.destroyForcibly();
+            } catch (Exception ignored) {
+            }
         }
         release(target);
     }

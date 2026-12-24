@@ -21,6 +21,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.util.DisplayMetrics;
+import android.view.Surface;
 import android.view.WindowManager;
 import java.io.File;
 import java.nio.ByteBuffer;
@@ -198,7 +199,7 @@ public final class LegacyService extends Service {
                     if (projection != null
                             && power.isInteractive()
                             && !keyguard.isKeyguardLocked()
-                            && window.getDefaultDisplay().getRotation() == 0) {
+                            && window.getDefaultDisplay().getRotation() == Surface.ROTATION_0) {
                         requestCapture(TOUCH_CAPTURE_DELAY_MS);
                     }
                 });
@@ -228,7 +229,7 @@ public final class LegacyService extends Service {
                     if (image == null) return;
                     Image.Plane plane = image.getPlanes()[0];
                     ByteBuffer buffer = plane.getBuffer();
-                    int paddedWidth = width + (plane.getRowStride() - plane.getPixelStride() * width) / plane.getPixelStride();
+                    int paddedWidth = computePaddedWidth(width, plane.getRowStride(), plane.getPixelStride());
                     Bitmap padded = Bitmap.createBitmap(paddedWidth, height, Bitmap.Config.ARGB_8888);
                     Bitmap bitmap = null;
                     try {
@@ -268,6 +269,12 @@ public final class LegacyService extends Service {
         } catch (Exception | OutOfMemoryError error) {
             fail(id, "屏幕捕获失败，请重新授权后重试");
         }
+    }
+
+    static int computePaddedWidth(int width, int rowStride, int pixelStride) {
+        int safePixelStride = Math.max(1, pixelStride);
+        int rowPadding = Math.max(0, rowStride - safePixelStride * width);
+        return width + rowPadding / safePixelStride;
     }
 
     private void answer(int id, Bitmap bitmap) {

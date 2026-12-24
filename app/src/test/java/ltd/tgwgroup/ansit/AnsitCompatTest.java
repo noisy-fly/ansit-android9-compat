@@ -158,4 +158,20 @@ public class AnsitCompatTest {
             // ok
         }
     }
+
+    @Test
+    public void monitorCommandSupportsAndroid71BusyboxAndNoRawFractionalSleep() {
+        String cmd = LegacyTouchMonitor.buildMonitorCommand("/dev/input/event2");
+        assertTrue(cmd.contains("/system/xbin/busybox"));
+        assertTrue(cmd.contains("/sbin/.magisk/busybox/busybox"));
+        assertFalse("Raw fractional sleep fails on Android 7.1 toybox", cmd.contains("; sleep 0.1"));
+    }
+
+    @Test
+    public void computePaddedWidthHandlesZeroOrSmallStrideSafely() {
+        assertEquals(1080, LegacyService.computePaddedWidth(1080, 4320, 4));
+        assertEquals(1088, LegacyService.computePaddedWidth(1080, 4352, 4));
+        assertEquals(1080, LegacyService.computePaddedWidth(1080, 0, 0));
+        assertEquals(1080, LegacyService.computePaddedWidth(1080, 100, 4));
+    }
 }
